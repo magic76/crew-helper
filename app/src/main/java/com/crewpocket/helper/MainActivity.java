@@ -1630,17 +1630,23 @@ public class MainActivity extends Activity
                 LiveModelSelection.STANDARD,
                 LiveModelSelection.EXTENDED_LOW,
                 LiveModelSelection.EXTENDED_MEDIUM,
+                LiveModelSelection.EXTENDED_HIGH,
+                LiveModelSelection.LEGACY_38,
                 LiveModelSelection.DUAL_ENGINE
         };
         final String[] options = {
-                I18n.get(this, "標準 3.8 Live（建議）",
-                        "Standard 3.8 Live (recommended)"),
-                I18n.get(this, "3.8 Extended Thinking · Low",
-                        "3.8 Extended Thinking · Low"),
-                I18n.get(this, "3.8 Extended Thinking · Medium",
-                        "3.8 Extended Thinking · Medium"),
-                I18n.get(this, "雙引擎 · Standard＋3.8 Extended（實驗）",
-                        "Dual Engine · Standard + 3.8 Extended (experimental)")
+                I18n.get(this, "Gemini 4 Live · 快速（建議）",
+                        "Gemini 4 Live · Fast (recommended)"),
+                I18n.get(this, "Gemini 4 Live Thinking · Low",
+                        "Gemini 4 Live Thinking · Low"),
+                I18n.get(this, "Gemini 4 Live Thinking · Medium",
+                        "Gemini 4 Live Thinking · Medium"),
+                I18n.get(this, "Gemini 4 Live Thinking · High",
+                        "Gemini 4 Live Thinking · High"),
+                I18n.get(this, "Gemini 3.8 Live · 相容模式",
+                        "Gemini 3.8 Live · Compatibility"),
+                I18n.get(this, "雙引擎 · 4 Live＋3.8 Thinking（實驗）",
+                        "Dual Engine · 4 Live + 3.8 Thinking (experimental)")
         };
         String saved = AppConfig.getLiveModelId(this);
         int selected = 0;

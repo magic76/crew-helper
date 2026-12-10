@@ -19,13 +19,19 @@ android {
             abiFilters 'arm64-v8a'
         }
 
-        versionCode 174
-        versionName "1.8.137"
+        versionCode 175
+        versionName "1.8.138"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
+        debug {
+            // Keep local test installs isolated from any release-signed app,
+            // while allowing updates to the existing Coach test installation.
+            applicationIdSuffix ".coachtest"
+            versionNameSuffix "-coachtest"
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
