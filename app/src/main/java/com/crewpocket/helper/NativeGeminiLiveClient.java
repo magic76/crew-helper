@@ -120,8 +120,6 @@ final class NativeGeminiLiveClient {
             new ContextPayloadAudit();
     private final WorkingContext workingContext = new WorkingContext();
     private final UserActionScope userActionScope = new UserActionScope();
-    // 0070: observational-only state projection. It must never gate execution.
-    private final ShadowAgentRuntime shadowAgentRuntime = new ShadowAgentRuntime();
     // 0071: authoritative v2 action transaction runtime.
     private final AgentRuntimeV2 agentRuntimeV2 = new AgentRuntimeV2();
     private String authorizationTranscript = "";
@@ -296,7 +294,6 @@ final class NativeGeminiLiveClient {
                             long generation) {
                         CrewDebugTrace.record("TOOL_QUEUED", generation, id,
                                 name, "", "QUEUED");
-                        shadowAgentRuntime.onToolQueued(id, name, generation);
                         agentRuntimeV2.onToolQueued(id, name, generation);
                     }
 
@@ -306,8 +303,6 @@ final class NativeGeminiLiveClient {
                             long generation) {
                         CrewDebugTrace.record("TOOL_COALESCED", generation, id,
                                 name, "", "COALESCED");
-                        shadowAgentRuntime.onDuplicateIgnored(
-                                id, name, generation);
                     }
 
                     @Override public void onWorkerChanged(Thread worker) {
@@ -337,7 +332,6 @@ final class NativeGeminiLiveClient {
                 new ObservationVerificationController(
                         this.phoneRuntimeExecutor,
                         this.agentRuntimeV2,
-                        this.shadowAgentRuntime,
                         this.workingContext);
         this.audioIncidentRecorder = this.appContext == null
                 ? null : new AudioIncidentRecorder(this.appContext);
@@ -656,11 +650,6 @@ final class NativeGeminiLiveClient {
                     });
         }
 
-        shadowAgentRuntime.setListener(new AgentLedger.Listener() {
-            @Override public void onEvent(AgentEvent event, AgentState state) {
-                Log.d(TAG, "AgentLedger " + event.type + " => " + state.phase);
-            }
-        });
         agentRuntimeV2.setListener(new AgentLedger.Listener() {
             @Override public void onEvent(AgentEvent event, AgentState state) {
                 Log.d(TAG, "AgentRuntimeV2 " + event.type + " => " + state.phase);
@@ -707,7 +696,6 @@ final class NativeGeminiLiveClient {
     boolean beginCorrectionWindow() {
         if (!running) return false;
 
-        shadowAgentRuntime.onInterrupted("USER_CORRECTION");
         agentRuntimeV2.onInterrupted("USER_CORRECTION");
 
         // IMPORTANT: interrupt is a LOCAL CONTROL EVENT, not a conversation turn.
@@ -831,7 +819,6 @@ final class NativeGeminiLiveClient {
         PerformanceMetrics.recordAgentTask(
                 Math.max(0L, System.currentTimeMillis() - task.startedAt));
         reportStage("Agent 任務已停止：" + task.endReason);
-        shadowAgentRuntime.onTaskCancelled(task.taskId, task.endReason);
         agentRuntimeV2.onTaskCancelled(task.taskId, task.endReason);
         return true;
     }
@@ -1031,7 +1018,7 @@ final class NativeGeminiLiveClient {
             workingContext.clearSelectedReference();
         }
 
-        String shadowTaskId = "";
+        String activeTaskIdAtIntent = "";
         JSONArray cancelledToolCalls;
         synchronized (agentLock) {
             userIntentGeneration++;
@@ -1040,7 +1027,7 @@ final class NativeGeminiLiveClient {
             // Calls that have not started belong to the old utterance. An
             // executing call is additionally guarded by its generation below.
             cancelledToolCalls = toolCallDispatcher.resetForNewIntent();
-            shadowTaskId = agentTaskCoordinator.activeTaskId();
+            activeTaskIdAtIntent = agentTaskCoordinator.activeTaskId();
         }
         sendCancelledToolCalls(cancelledToolCalls);
         CrewDebugTrace.intent(userIntentGeneration,
@@ -1058,10 +1045,8 @@ final class NativeGeminiLiveClient {
         taskRecipeCandidateGeneration = -1L;
         taskRecipeCandidateId = "";
 
-        shadowAgentRuntime.onUserIntent(
-                userIntentGeneration, conversationGoalId, shadowTaskId, startNewCapsule);
         agentRuntimeV2.onUserIntent(
-                userIntentGeneration, conversationGoalId, shadowTaskId, startNewCapsule);
+                userIntentGeneration, conversationGoalId, activeTaskIdAtIntent, startNewCapsule);
 
         if (supersedeActiveTask) {
             supersedeActiveAgentTaskForNewUserInstruction(
@@ -2973,8 +2958,6 @@ final class NativeGeminiLiveClient {
             // The user has already spoken a new command.  Do not execute a
             // queued mutation from the old turn, and do not create a new task
             // record that would inherit its repeat counter.
-            shadowAgentRuntime.onStaleActionRejected(
-                    id, requestedName, callIntentGeneration, userIntentGeneration);
             sendBlockedToolResponse(id, requestedName, "使用者已有新指令，舊操作已取消。");
             return;
         }
@@ -3619,15 +3602,6 @@ final class NativeGeminiLiveClient {
             agentResponseCoordinator.requestConclusion(task, task.blockedReason);
             return;
         }
-        shadowAgentRuntime.onActionStarted(
-                id,
-                callIntentGeneration,
-                conversationGoalId,
-                task.taskId,
-                requestedName,
-                name,
-                observationVerificationController.lastObservedScreenFingerprint(),
-                ActionTransaction.ExpectedEffect.ANY_OBSERVABLE_CHANGE);
         if (runtimeV2Enforced) {
             agentRuntimeV2.onActionStarted(
                     id, callIntentGeneration, conversationGoalId, task.taskId,
@@ -3645,7 +3619,6 @@ final class NativeGeminiLiveClient {
         JSONObject result = new JSONObject();
         long toolStartedAt = android.os.SystemClock.elapsedRealtime();
         try {
-            shadowAgentRuntime.onActionExecuted(id);
             if ("end_voice_session".equals(name)) {
                 if (!userActionScope.consumeEndCallAuthorization()) {
                     JSONObject blocked = runtimeBlocked(
@@ -6551,11 +6524,6 @@ final class NativeGeminiLiveClient {
             cancelledToolCalls = toolCallDispatcher.resetForNewIntent();
         }
         sendCancelledToolCalls(cancelledToolCalls);
-        shadowAgentRuntime.onUserIntent(
-                userIntentGeneration,
-                conversationGoalId,
-                "",
-                false);
         agentRuntimeV2.onUserIntent(
                 userIntentGeneration,
                 conversationGoalId,
@@ -9279,14 +9247,7 @@ final class NativeGeminiLiveClient {
 
 
     private void sendToolResponse(String id, String name, JSONObject result) throws Exception {
-        boolean shadowSuccess = result != null && result.optBoolean("success", false);
-        String shadowCode = result == null ? "NO_RESULT" : result.optString("error", "");
-        if (shadowCode.isEmpty() && result != null) {
-            shadowCode = result.optString("stepResult", shadowSuccess ? "OK" : "FAILED");
-        }
-        String shadowFingerprint = result == null ? "" : result.optString("fingerprint", "");
-        shadowAgentRuntime.onToolResult(
-                id, name, shadowSuccess, shadowCode, shadowFingerprint);
+        boolean toolSuccess = result != null && result.optBoolean("success", false);
         recordCoachResponseObservation(name, result);
         HelperCoachRuntimePolicy.Advice coachAdvice = id == null ? null
                 : internalCoachAdviceByToolId.remove(id);
@@ -9404,7 +9365,7 @@ final class NativeGeminiLiveClient {
         }
         // Error-only nudge; ordinary successful calls incur zero extra model
         // requests or additional diagnostic payload.
-        if (!shadowSuccess
+        if (!toolSuccess
                 && !"inspect_runtime_trace".equals(name)
                 && !"get_recovery_options".equals(name)
                 && result != null
@@ -9507,7 +9468,7 @@ final class NativeGeminiLiveClient {
         // Only a successfully delivered result becomes a model-visible
         // diagnosis. Raw error text is reduced to a fixed enum by the policy.
         liveSelfDiagnosis.toolResponse(id, userIntentGeneration,
-                shadowSuccess, diagnosticCode);
+                toolSuccess, diagnosticCode);
         if (result != null && result.optBoolean("blockedByRuntime", false)) {
             CrewDebugTrace.record("RUNTIME_GATE", userIntentGeneration,
                     id, name, "NONE", diagnosticCode);
