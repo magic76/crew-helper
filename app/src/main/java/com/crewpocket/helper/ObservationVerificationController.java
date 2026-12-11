@@ -19,7 +19,6 @@ final class ObservationVerificationController {
 
     private final PhoneRuntimeExecutor phoneRuntimeExecutor;
     private final AgentRuntimeV2 agentRuntimeV2;
-    private final ShadowAgentRuntime shadowAgentRuntime;
     private final WorkingContext workingContext;
 
     private volatile String latestSemanticFingerprint = "";
@@ -36,7 +35,6 @@ final class ObservationVerificationController {
     ObservationVerificationController(
             PhoneRuntimeExecutor phoneRuntimeExecutor,
             AgentRuntimeV2 agentRuntimeV2,
-            ShadowAgentRuntime shadowAgentRuntime,
             WorkingContext workingContext) {
         if (phoneRuntimeExecutor == null) {
             throw new IllegalArgumentException(
@@ -46,17 +44,12 @@ final class ObservationVerificationController {
             throw new IllegalArgumentException(
                     "agentRuntimeV2 required");
         }
-        if (shadowAgentRuntime == null) {
-            throw new IllegalArgumentException(
-                    "shadowAgentRuntime required");
-        }
         if (workingContext == null) {
             throw new IllegalArgumentException(
                     "workingContext required");
         }
         this.phoneRuntimeExecutor = phoneRuntimeExecutor;
         this.agentRuntimeV2 = agentRuntimeV2;
-        this.shadowAgentRuntime = shadowAgentRuntime;
         this.workingContext = workingContext;
     }
 
@@ -118,10 +111,6 @@ final class ObservationVerificationController {
         lastReverification =
                 agentRuntimeV2.reverifyPendingDetailed(
                         latestActionObservation);
-        shadowAgentRuntime.onScreenObserved(
-                fp,
-                screen.optString("stableScreenKey", ""),
-                screen.optString("package", ""));
         semanticObserveRequired = false;
         workingContext.observe(
                 screen.optString("package", ""),
@@ -171,8 +160,6 @@ final class ObservationVerificationController {
         String fp = fingerprint == null ? "" : fingerprint;
         if (fp.isEmpty()) return;
         lastObservedScreenFingerprint = fp;
-        shadowAgentRuntime.onScreenObserved(
-                fp, "", packageName == null ? "" : packageName);
     }
 
     JSONObject autoObserveAfterMutation(
@@ -418,10 +405,6 @@ final class ObservationVerificationController {
                         toActionObservation(raw);
                 agentRuntimeV2.onScreenObserved(
                         latestActionObservation);
-                shadowAgentRuntime.onScreenObserved(
-                        afterFingerprint,
-                        "",
-                        currentPkg);
             }
 
             response.put("progress", progress);
