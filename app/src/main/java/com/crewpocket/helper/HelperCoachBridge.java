@@ -174,20 +174,9 @@ final class HelperCoachBridge {
         long now = System.currentTimeMillis();
         String eventId = UUID.randomUUID().toString();
         long expiresAt = now + OBSERVATION_TTL_MS;
-        JSONArray safeActions = filterActions(availableActions);
-        if (!safeActions.toString().contains(
-                HelperCoachRuntimePolicy.ACTION_INSPECT_UI)) {
-            safeActions.put(HelperCoachRuntimePolicy.ACTION_INSPECT_UI);
-        }
-        boolean canRetry = previousTapRetryable
-                && safeActions.toString().contains(
-                        HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP)
-                && !CoachDataRedactor.safeLabel(retryTarget).isEmpty();
-        if (!canRetry) {
-            safeActions = withoutAction(
-                    safeActions,
-                    HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP);
-        }
+        // Observations are learning evidence, not a menu of executable actions.
+        JSONArray safeActions = new JSONArray();
+        boolean canRetry = false;
         HelperCoachRuntimePolicy.Observation policyObservation =
                 new HelperCoachRuntimePolicy.Observation(
                         eventId, safeTask, safePackage, safeFingerprint,
@@ -524,80 +513,8 @@ final class HelperCoachBridge {
 
     private HttpResponse acceptAdvice(JSONObject request) {
         synchronized (lock) { adviceRequests++; }
-        if (!validEnvelope(request, "pocket", "coach_advice")) {
-            noteAdviceRejected("INVALID_ENVELOPE");
-            return response(400, "Bad Request", "INVALID_ENVELOPE");
-        }
-        String eventId = safeId(request.optString("event_id", ""));
-        String observationId = safeId(request.optString("observation_event_id", ""));
-        String taskId = safeId(request.optString("task_id", ""));
-        String action = safeId(request.optString("suggested_action_id", ""));
-        JSONObject parameters = request.optJSONObject("parameters");
-        if (eventId.isEmpty() || observationId.isEmpty() || taskId.isEmpty()
-                || parameters == null || parameters.length() != 0) {
-            noteAdviceRejected("INVALID_ADVICE_FIELDS");
-            return response(400, "Bad Request", "INVALID_ADVICE_FIELDS");
-        }
-        String adviceTimestamp = request.optString("timestamp", "");
-        long sentAt = HelperCoachTime.parseMillis(adviceTimestamp);
-        long now = System.currentTimeMillis();
-        if (sentAt <= 0L || !HelperCoachTime.withinClockSkew(
-                sentAt, now, HelperCoachAuthPolicy.MAX_CLOCK_SKEW_MS)) {
-            noteAdviceRejected("STALE_ADVICE_TIMESTAMP");
-            return response(400, "Bad Request", "STALE_ADVICE_TIMESTAMP");
-        }
-        long expiresAt = HelperCoachTime.parseMillis(request.optString("expires_at", ""));
-        String expected = safeId(request.optString("expected_postcondition", ""));
-        double confidence = request.optDouble("confidence", 0d);
-        boolean confirmation = request.optBoolean("requires_user_confirmation", false);
-        StoredObservation stored;
-        String liveTask;
-        synchronized (lock) {
-            stored = observations.get(observationId);
-            liveTask = activeTaskId;
-        }
-        if (stored == null) {
-            noteAdviceRejected("OBSERVATION_NOT_FOUND");
-            return response(409, "Conflict", "OBSERVATION_NOT_FOUND");
-        }
-        String diagnosis = CoachDataRedactor.safeFreeText(
-                request.optString("diagnosis", ""), 240);
-        HelperCoachRuntimePolicy.Advice advice = new HelperCoachRuntimePolicy.Advice(
-                eventId, observationId, taskId, stored.policy.appPackage,
-                stored.policy.uiFingerprint, action, expected,
-                confidence, expiresAt, confirmation);
-        HelperCoachRuntimePolicy.Decision decision = runtimePolicy.evaluate(
-                stored.policy, advice, liveTask,
-                stored.policy.appPackage, stored.policy.uiFingerprint, now);
-        if (decision != HelperCoachRuntimePolicy.Decision.ACCEPT) {
-            noteAdviceRejected(decision.name());
-            return decisionResponse(decision);
-        }
-        AdviceListener listener = adviceListener;
-        if (listener == null || !listener.onCoachAdvice(
-                stored.policy, advice, stored.retryTarget,
-                stored.intentGeneration)) {
-            noteAdviceRejected("RUNTIME_UNAVAILABLE");
-            return response(503, "Service Unavailable", "RUNTIME_UNAVAILABLE");
-        }
-        synchronized (lock) {
-            acceptedAdvices++;
-            lastAdviceDecision = "ACCEPTED_QUEUED";
-        }
-        JSONObject out = new JSONObject();
-        try {
-            out.put("protocol_version", 1)
-                    .put("event_id", eventId)
-                    .put("task_id", taskId)
-                    .put("source", "helper")
-                    .put("kind", "coach_advice_receipt")
-                    .put("status", "accepted")
-                    .put("queued", true)
-                    .put("observation_event_id", observationId)
-                    .put("advice_event_id", eventId)
-                    .put("diagnosis_received", !diagnosis.isEmpty());
-        } catch (Exception ignored) {}
-        return new HttpResponse(202, "Accepted", out);
+        noteAdviceRejected("POST_TASK_ONLY");
+        return response(409, "Conflict", "POST_TASK_ONLY");
     }
 
     private void noteAdviceRejected(String decision) {
