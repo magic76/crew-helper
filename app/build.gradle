@@ -19,8 +19,8 @@ android {
             abiFilters 'arm64-v8a'
         }
 
-        versionCode 175
-        versionName "1.8.138"
+        versionCode 176
+        versionName "1.8.139"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

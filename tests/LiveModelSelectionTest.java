@@ -20,38 +20,30 @@ public final class LiveModelSelectionTest {
         expect(!LiveModelSelection.resolve("").usesThinking(),
                 "empty preference defaults to standard");
 
-        LiveModelSelection.Config dual =
-                LiveModelSelection.resolve(LiveModelSelection.DUAL_ENGINE);
-        expect(LiveModelSelection.DUAL_ENGINE.equals(dual.id),
-                "dual engine must be explicitly selected");
-        expect(LiveModelSelection.STANDARD_MODEL.equals(dual.model),
-                "dual engine always uses Standard Live for tools");
-        expect(!dual.usesThinking() && dual.thinkingLevel.isEmpty(),
-                "dual engine MUST omit Live thinkingConfig");
-        expect(dual.usesBackgroundPlanner() && !standard.usesBackgroundPlanner(),
-                "only dual mode activates second model");
-
-        LiveModelSelection.Config low =
-                LiveModelSelection.resolve(LiveModelSelection.EXTENDED_LOW);
-        expect(LiveModelSelection.EXTENDED_MODEL.equals(low.model),
-                "extended LOW model ID");
-        expect(low.usesThinking() && "LOW".equals(low.thinkingLevel),
-                "extended LOW includes correct thinking level");
-
-        LiveModelSelection.Config medium =
-                LiveModelSelection.resolve(LiveModelSelection.EXTENDED_MEDIUM);
-        expect(LiveModelSelection.EXTENDED_MODEL.equals(medium.model),
-                "extended MEDIUM model ID");
-        expect(medium.usesThinking() && "MEDIUM".equals(medium.thinkingLevel),
-                "extended MEDIUM includes correct thinking level");
+        String[] retiredIds = {
+                LiveModelSelection.EXTENDED_LOW,
+                LiveModelSelection.EXTENDED_MEDIUM,
+                LiveModelSelection.EXTENDED_HIGH,
+                LiveModelSelection.LEGACY_38,
+                LiveModelSelection.DUAL_ENGINE
+        };
+        for (String retiredId : retiredIds) {
+            LiveModelSelection.Config migrated =
+                    LiveModelSelection.resolve(retiredId);
+            expect(LiveModelSelection.STANDARD.equals(migrated.id)
+                            && LiveModelSelection.STANDARD_MODEL.equals(migrated.model),
+                    "retired preference migrates to Gemini 4 Live Fast: " + retiredId);
+            expect(!migrated.usesThinking() && !migrated.usesBackgroundPlanner(),
+                    "retired preference cannot enable thinking or a second model");
+        }
 
         expect(LiveModelSelection.lastRequestedSetup() == null,
                 "no setup is reported before an actual buildSetup");
-        LiveModelSelection.noteSetupRequested(low);
-        expect(LiveModelSelection.lastRequestedSetup() == low
+        LiveModelSelection.noteSetupRequested(standard);
+        expect(LiveModelSelection.lastRequestedSetup() == standard
                         && LiveModelSelection.lastRequestedSetupSummary()
-                                .contains("thinking=LOW"),
-                "last requested setup reflects selected model");
+                                .contains("thinking=OFF"),
+                "last requested setup reflects the single fast model");
         LiveModelSelection.noteSetupRequested(standard);
         expect(LiveModelSelection.lastRequestedSetup() == standard
                         && LiveModelSelection.lastRequestedSetupSummary()

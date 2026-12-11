@@ -247,9 +247,13 @@ public class AppConfig {
     /** Model changes apply to the next new Gemini Live WebSocket session. */
     public static String getLiveModelId(Context context) {
         if (context == null) return LiveModelSelection.STANDARD;
-        return LiveModelSelection.resolve(
-                getPrefs(context).getString(
-                        KEY_LIVE_MODEL, LiveModelSelection.STANDARD)).id;
+        android.content.SharedPreferences prefs = getPrefs(context);
+        String saved = prefs.getString(KEY_LIVE_MODEL, LiveModelSelection.STANDARD);
+        String canonical = LiveModelSelection.resolve(saved).id;
+        if (!canonical.equals(saved)) {
+            prefs.edit().putString(KEY_LIVE_MODEL, canonical).apply();
+        }
+        return canonical;
     }
 
     public static void setLiveModelId(Context context, String modelId) {
