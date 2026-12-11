@@ -70,8 +70,6 @@ final class NativeGeminiLiveClient {
     private volatile String taskRecipeCandidateId = "";
     private final PhoneRuntimeExecutor phoneRuntimeExecutor;
     private final HelperCoachBridge helperCoachBridge;
-    private final CandidateArbitrationExperimentController
-            candidateArbitrationController;
     private final RuntimeToolExecutor runtimeToolExecutor;
     private final LiveAudioController liveAudioController;
     private final GeminiLiveTurnHandler geminiLiveTurnHandler;
@@ -327,102 +325,8 @@ final class NativeGeminiLiveClient {
                     }
                 },
                 this.contextPayloadAudit);
-        this.candidateArbitrationController =
-                new CandidateArbitrationExperimentController(
-                        this.appContext,
-                        new CandidateArbitrator(apiKey),
-                        new CandidateArbitrator(apiKey));
         this.phoneRuntimeExecutor = new PhoneRuntimeExecutor(
-                this.appContext,
-                this.visionController,
-                new PhoneRuntimeExecutor
-                        .LocatorArbitrationObserver() {
-                    @Override
-                    public CandidateArbitrationExperimentController.Decision
-                            onLocatorDecision(
-                                    JSONObject semanticDecision) {
-                        JSONObject progress =
-                                NativeGeminiLiveClient.this
-                                        .workingContext
-                                        .toProgressJson();
-                        String goal = progress.optString(
-                                "rootGoal",
-                                progress.optString("goal", ""));
-                        return NativeGeminiLiveClient.this
-                                .candidateArbitrationController
-                                .evaluate(
-                                        NativeGeminiLiveClient.this
-                                                .agentTaskCoordinator
-                                                .activeTaskId(),
-                                        NativeGeminiLiveClient.this
-                                                .userIntentGeneration,
-                                        goal,
-                                        progress.optString(
-                                                "goalIntent", ""),
-                                        progress.optString(
-                                                "currentApp", ""),
-                                        semanticDecision);
-                    }
-
-                    @Override
-                    public boolean isGenerationCurrent(
-                            long generation) {
-                        return NativeGeminiLiveClient.this
-                                .isCurrentUserIntent(generation);
-                    }
-
-                    @Override
-                    public boolean isCandidateAuthorized(
-                            long generation,
-                            String candidateMetadata) {
-                        if (!NativeGeminiLiveClient.this
-                                .isCurrentUserIntent(generation)) {
-                            return false;
-                        }
-                        String metadata =
-                                candidateMetadata == null
-                                        ? ""
-                                        : candidateMetadata;
-                        boolean lowRisk =
-                                !ActionSafetyPolicy.blocks(metadata)
-                                        && !UserActionScope
-                                                .looksLikeSendTarget(
-                                                        metadata);
-                        if (!lowRisk) return false;
-                        return !NativeGeminiLiveClient.this
-                                .userActionScope
-                                .shouldBlockTapForSearch(
-                                        metadata,
-                                        false,
-                                        true);
-                    }
-
-                    @Override
-                    public void onBaselineCandidate(
-                            String eventId,
-                            String candidateId) {
-                        NativeGeminiLiveClient.this
-                                .candidateArbitrationController
-                                .recordBaselineCandidate(
-                                        eventId,
-                                        candidateId);
-                    }
-
-                    @Override
-                    public void onTreatmentRevalidation(
-                            String eventId,
-                            CandidateArbitrationExecutionPolicy.Verdict verdict,
-                            String executedCandidateId,
-                            boolean executed) {
-                        NativeGeminiLiveClient.this
-                                .candidateArbitrationController
-                                .recordTreatmentRevalidation(
-                                        eventId,
-                                        verdict,
-                                        executedCandidateId,
-                                        executed);
-                    }
-                });
+                this.appContext, this.visionController);
         this.runtimeToolExecutor = new RuntimeToolExecutor(
                 this.appContext,
                 this.notebookToolHandler,
@@ -1010,13 +914,6 @@ final class NativeGeminiLiveClient {
                         .looksLikeReliableCorrection(
                                 userText,
                                 transcriptConfidence);
-        if (reliableCorrection) {
-            long correctionAt = System.currentTimeMillis();
-            candidateArbitrationController.recordCorrection(
-                    userIntentGeneration,
-                    correctionAt,
-                    CORRECTION_WINDOW_MS);
-        }
         if (!correctionLike) {
             // The user moved on. Do not let a later unrelated correction
             // penalize a memory used by an older task.
@@ -1438,7 +1335,6 @@ final class NativeGeminiLiveClient {
     private volatile boolean aiSpeaking = false;
     private volatile boolean interruptedCurrentTurn = false;
     private final Handler interruptionHandler = new Handler(Looper.getMainLooper());
-    private static final long CORRECTION_WINDOW_MS = 12_000L;
     private volatile boolean correctionWindowActive = false;
     private volatile long correctionWindowUntil = 0L;
     private volatile String correctionTaskHint = "";
@@ -3842,17 +3738,6 @@ final class NativeGeminiLiveClient {
                     result,
                     callIntentGeneration);
             applyBoundedAutonomyEscalation(task, result);
-            String arbitrationEventId =
-                    result.optString(
-                            "_candidateArbitrationEventId", "").trim();
-            if (!arbitrationEventId.isEmpty()) {
-                candidateArbitrationController.recordOutcome(
-                        arbitrationEventId,
-                        result);
-                // Correlation is process-local only. Never expose it to Gemini,
-                // recipe capture, Refined Memory, Inspector payloads, or storage.
-                result.remove("_candidateArbitrationEventId");
-            }
             if (!runtimeV2Enforced) {
                 updateAgentStabilityAfterResult(
                         task, name, args, result);
@@ -6996,8 +6881,6 @@ final class NativeGeminiLiveClient {
                 mediaPlayCandidate && isMusicActive();
 
         JSONObject reply = phoneRuntimeExecutor.tap(args);
-        String arbitrationEventId =
-                phoneRuntimeExecutor.consumeCandidateArbitrationEventId();
         workingContext.recordAction(
                 "tap_screen",
                 reply.optBoolean("success", false)
@@ -7007,13 +6890,6 @@ final class NativeGeminiLiveClient {
                 observationVerificationController
                         .autoObserveAfterMutation(
                                 reply, "tap_screen");
-        if (!arbitrationEventId.isEmpty()) {
-            try {
-                observed.put(
-                        "_candidateArbitrationEventId",
-                        arbitrationEventId);
-            } catch (Exception ignored) {}
-        }
         return applyMediaPlaybackCompletion(
                 observed,
                 tapMeta,
