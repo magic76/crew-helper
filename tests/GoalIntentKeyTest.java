@@ -23,6 +23,17 @@ public final class GoalIntentKeyTest {
         expect("", GoalIntentKey.derive("幫我開會"));
         expect("", GoalIntentKey.derive("Google Maps 開發計畫"));
         expect("", GoalIntentKey.derive("今天天氣如何"));
+        expect("", GoalIntentKey.derive("不要播放音樂，幫我看看歌詞"));
+        expect("", GoalIntentKey.derive("先不要導航"));
+        expect("", GoalIntentKey.derive("怎麼打開 Google Maps"));
+        expect("", GoalIntentKey.derive("如果搜尋歌曲再播放會怎樣"));
+        expect("", GoalIntentKey.derive("Don't open Google Maps"));
+        expect("", GoalIntentKey.derive("How do I open Chrome"));
+        expect("TEXT:TYPE_ONLY", GoalIntentKey.derive("只輸入 123 不要送出"));
+        expect("TEXT:TYPE_ONLY", GoalIntentKey.derive("just type send message"));
+        expect("MEDIA:PLAY", GoalIntentKey.derive("能不能幫我播放鄧紫棋"));
+        check(!GoalIntentKey.isStandaloneAppOpen("不要打開 Google Maps"),
+                "negated app-open is never a terminal shortcut");
         check(GoalIntentKey.isStandaloneAppOpen("幫我開地圖"),
                 "simple app-open request can finish");
         check(!GoalIntentKey.isStandaloneAppOpen("幫我開地圖然後看看附近"),
