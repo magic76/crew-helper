@@ -38,7 +38,14 @@ final class GoalIntentKey {
 
     static String derive(String text) {
         String value = normalize(text);
-        if (value.isEmpty()) return "";
+        if (value.trim().isEmpty() || isNonExecutionUtterance(value)) return "";
+
+        // Explicit draft-only instructions must not be mislabeled as SEND
+        // just because the dictated content or a negation mentions sending.
+        if (containsAny(value, "只輸入", "只输入", "只打字",
+                "type only", "just type")) {
+            return "TEXT:TYPE_ONLY";
+        }
 
         if (containsAny(value,
                 "暫停", "暂停", "pause", "stopplayback", "pausemusic")) {
@@ -102,6 +109,25 @@ final class GoalIntentKey {
                 "順便", "顺便", "再幫", "再帮",
                 "再找", "幫我找", "帮我找", "再查",
                 "and then", "after that");
+    }
+
+    /** Abstain on clear non-operational phrasing. This is a routing hint,
+     * not an authorization decision; Live interprets the full user turn. */
+    private static boolean isNonExecutionUtterance(String normalized) {
+        String text = normalized.trim();
+        String[] prefixes = {
+                "不要", "別", "别", "不用", "先不要", "暫時不要", "暂时不要",
+                "請不要", "请不要", "幫我不要", "帮我不要", "不必", "請勿", "请勿",
+                "取消", "怎麼", "怎么", "如何", "為什麼", "为什么", "如果", "假如",
+                "你知道怎麼", "你知道怎么", "你知道如何", "請問怎麼", "请问怎么",
+                "請問如何", "请问如何", "do not ", "don t ", "don’t ", "never ",
+                "how ", "why ", "what ", "if ", "suppose ",
+                "could you explain ", "can you explain "
+        };
+        for (String prefix : prefixes) {
+            if (text.startsWith(prefix)) return true;
+        }
+        return false;
     }
 
     private static String normalize(String text) {
