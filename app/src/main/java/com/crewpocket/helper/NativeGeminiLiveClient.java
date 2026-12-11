@@ -19,11 +19,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Locale;
-import java.util.Set;
 import java.util.ArrayList;
-import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import android.content.Context;
@@ -99,10 +96,6 @@ final class NativeGeminiLiveClient {
             new AgentTaskCoordinator();
     private final AgentResponseCoordinator agentResponseCoordinator;
     private final ToolCallDispatcher toolCallDispatcher;
-    private final Set<String> internalCoachToolIds =
-            java.util.Collections.synchronizedSet(new HashSet<String>());
-    private final java.util.concurrent.ConcurrentMap<String, HelperCoachRuntimePolicy.Advice>
-            internalCoachAdviceByToolId = new java.util.concurrent.ConcurrentHashMap<String, HelperCoachRuntimePolicy.Advice>();
     private volatile Thread activeToolThread;
     // 0018: a goal can span several execution tasks/follow-ups inside one Live session.
     // Safety/tool budgets remain per AgentTaskRecord; they are NOT shared for the whole call.
@@ -167,7 +160,6 @@ final class NativeGeminiLiveClient {
     // Snapshot at client creation: a settings change cannot silently change
     // the model during session resumption or a network reconnect.
     private final LiveModelSelection.Config liveModel;
-    private final BackgroundThinkingPlanner backgroundThinkingPlanner;
 
     NativeGeminiLiveClient(String apiKey, Listener listener) { this(apiKey, "", AppConfig.DEFAULT_VOICE, "auto", 35, "warm", "", 55, "call", listener); }
     NativeGeminiLiveClient(String apiKey, String serverUrl, Listener listener) { this(apiKey, serverUrl, AppConfig.DEFAULT_VOICE, "auto", 35, "warm", "", 55, "call", listener); }
@@ -188,8 +180,6 @@ final class NativeGeminiLiveClient {
         this.appContext = context == null ? null : context.getApplicationContext();
         this.liveModel = LiveModelSelection.resolve(
                 AppConfig.getLiveModelId(this.appContext));
-        this.backgroundThinkingPlanner = new BackgroundThinkingPlanner(
-                apiKey, this.liveModel.usesBackgroundPlanner());
         this.voiceName = voiceName == null || voiceName.trim().isEmpty()
                 ? AppConfig.DEFAULT_VOICE : voiceName.trim();
         this.noiseMode = "quiet".equals(noiseMode) || "noisy".equals(noiseMode)
@@ -634,24 +624,6 @@ final class NativeGeminiLiveClient {
 
         this.helperCoachBridge = this.appContext == null
                 ? null : HelperCoachBridge.get(this.appContext);
-        if (this.helperCoachBridge != null) {
-            this.helperCoachBridge.setAdviceListener(
-                    new HelperCoachBridge.AdviceListener() {
-                        @Override public boolean onCoachAdvice(
-                                HelperCoachRuntimePolicy.Observation observation,
-                                HelperCoachRuntimePolicy.Advice advice,
-                                String retryTarget,
-                                long intentGeneration) {
-                            return NativeGeminiLiveClient.this
-                                    .queueCoachAdvice(
-                                            observation,
-                                            advice,
-                                            retryTarget,
-                                            intentGeneration);
-                        }
-                    });
-        }
-
         shadowAgentRuntime.setListener(new AgentLedger.Listener() {
             @Override public void onEvent(AgentEvent event, AgentState state) {
                 Log.d(TAG, "AgentLedger " + event.type + " => " + state.phase);
@@ -798,7 +770,6 @@ final class NativeGeminiLiveClient {
                 : agentTaskCoordinator.cancelActive(reason, category);
         if (task == null) return false;
 
-        cancelPendingCoachAdvice(task.taskId, "TASK_CANCELLED");
 
         if (helperCoachBridge != null) {
             helperCoachBridge.recordTaskOutcome(
@@ -1045,12 +1016,6 @@ final class NativeGeminiLiveClient {
                 workingContext.toProgressJson().optString("goalIntent", ""));
         liveSelfDiagnosis.newIntent(userIntentGeneration,
                 workingContext.toProgressJson().optString("goalIntent", ""));
-        // Never block the Live WebSocket or delay the first action. This
-        // optional one-shot planner cannot execute a phone or notebook tool.
-        backgroundThinkingPlanner.newIntent(
-                userIntentGeneration, userText,
-                workingContext.toProgressJson().optString("goalIntent", ""));
-
 
         shadowAgentRuntime.onUserIntent(
                 userIntentGeneration, conversationGoalId, shadowTaskId, startNewCapsule);
@@ -1072,9 +1037,6 @@ final class NativeGeminiLiveClient {
             String reason) {
         conversationGoalTouchedAt = System.currentTimeMillis();
         workingContext.mergeUserTurnSegment(effectiveText);
-        // A late speech fragment may change the goal; do not reuse advice
-        // based on an earlier partial transcript.
-        backgroundThinkingPlanner.invalidate();
         MediaFlowDiagnostic.voiceTurn(
                 "MERGED_SEGMENT",
                 workingContext.toProgressJson()
@@ -1464,12 +1426,10 @@ final class NativeGeminiLiveClient {
     void stop() {
         contextPayloadAudit.flushTurn();
         if (helperCoachBridge != null) {
-            helperCoachBridge.setAdviceListener(null);
             helperCoachBridge.clearActiveTask(
                     agentTaskCoordinator.activeTaskId());
         }
         stopConversationDelegation("LIVE_SESSION_STOPPED");
-        backgroundThinkingPlanner.stop();
         workingContext.setPendingTask("");
 
         boolean wasRunning = running;
@@ -1493,8 +1453,6 @@ final class NativeGeminiLiveClient {
         liveTurnCoordinator.reset();
         liveHumanTurnBoundary.reset();
         clearPendingInternalDirectiveTurn();
-        internalCoachToolIds.clear();
-        internalCoachAdviceByToolId.clear();
         liveConnection.stop();
         if (wasRunning) listener.onStopped("已結束");
     }
@@ -2657,21 +2615,6 @@ final class NativeGeminiLiveClient {
         String baseInstruction = LivePrompt.CORE + "\n" + LivePrompt.NATURAL_VOICE
                 + "\n" + personality
                 + (deckInstruction.isEmpty() ? "" : "\n" + deckInstruction);
-        if (liveModel.usesBackgroundPlanner()) {
-            baseInstruction += "\n[Think Supervisor / Live Executor] "
-                    + "You are the sole authorized phone tool executor. "
-                    + "Fast simple goals never wait for Think. For multi-step "
-                    + "goals, read thinkingAdvice when present as an advisory "
-                    + "semantic plan. Follow safe, useful stages against the "
-                    + "fresh actual UI, not imagined labels or coordinates. "
-                    + "For each tool result, use supervisor.completionRequirement "
-                    + "and the Runtime goal/nextRequirement to decide whether "
-                    + "the user goal is verified. A Think recovery suggestion "
-                    + "is not proof and never overrides Runtime blocks, "
-                    + "human confirmation, tool safety or an updated user goal. "
-                    + "If no advice is ready, keep operating normally.";
-        }
-
         String sessionContext = SessionContextSnapshot.systemInstruction(
                 appContext,
                 currentForegroundPackageName());
@@ -2966,11 +2909,9 @@ final class NativeGeminiLiveClient {
             sendFinishedIntentToolResponse(id, requestedName);
             return;
         }
-        JSONObject coachPreflightFailure = preflightCoachSyntheticCall(
-                call, callIntentGeneration);
-        if (coachPreflightFailure != null) {
-            try { sendToolResponse(id, requestedName, coachPreflightFailure); }
-            catch (Exception ignored) {}
+        // Pocket is a post-task teacher, never a foreground action authority.
+        if (call.optBoolean("_crew_coach_internal", false)) {
+            sendBlockedToolResponse(id, requestedName, "Pocket 即時操作已停用；僅保留任務觀察與學習。");
             return;
         }
         // The privileged virtual-display experiment was intentionally retired.
@@ -3827,41 +3768,15 @@ final class NativeGeminiLiveClient {
                 : result.optString("semanticAction", "").trim();
         String runtimeName = result == null ? requestedName
                 : result.optString("resolvedByRuntime", requestedName).trim();
-        String retryTarget = result == null ? ""
-                : result.optString("semanticTarget",
-                        result.optString("modelTarget", "")).trim();
         String error = result == null ? "NO_RESULT"
                 : result.optString("verificationCode",
                         result.optString("error", "RUNTIME_ACTION_FAILED"));
         boolean success = result != null
                 && (result.optBoolean("success", false)
                     || "STEP_OK".equals(result.optString("stepResult", "")));
-        boolean retryable = "TAP".equalsIgnoreCase(semanticAction)
-                && ("tap_element".equals(runtimeName) || "tap_screen".equals(runtimeName))
-                && !success && result != null
-                && result.optBoolean("recoverable", false)
-                && !result.optBoolean("blockedByRuntime", false)
-                && !result.optBoolean("needsUser", false)
-                && !CoachDataRedactor.safeLabel(retryTarget).isEmpty()
-                && !ActionSafetyPolicy.blocks(retryTarget)
-                && !UserActionScope.looksLikeSendTarget(retryTarget)
-                && !PendingActionPolicy.looksLikeHighRiskCommit(retryTarget)
-                && !MediaGoalUiPolicy.shouldRejectNumericTarget(
-                        retryTarget, ElementReferenceRuntime.isActive());
-        String upperError = error.toUpperCase(Locale.ROOT);
-        retryable &= !upperError.contains("AMBIGUOUS")
-                && !upperError.contains("NOT_FOUND")
-                && !upperError.contains("STALE")
-                && !upperError.contains("NO_PROGRESS")
-                && !upperError.contains("CONFIRM")
-                && !upperError.contains("POLICY");
-
         String goalIntent = workingContext.toProgressJson()
                 .optString("goalIntent", GoalIntentKey.derive(task.recipeGoal));
-        JSONArray actions = new JSONArray()
-                .put(HelperCoachRuntimePolicy.ACTION_INSPECT_UI);
-        if (retryable) actions.put(
-                HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP);
+        JSONArray actions = new JSONArray();
         JSONArray refs = new JSONArray();
         String evidence = result == null ? ""
                 : result.optString("completionEvidence", "");
@@ -3883,8 +3798,8 @@ final class NativeGeminiLiveClient {
                 refs,
                 fingerprint,
                 coachExpectedPostcondition(goalIntent),
-                retryable,
-                retryTarget);
+                false,
+                "");
     }
 
     private String coachUiSummary(
@@ -3937,266 +3852,6 @@ final class NativeGeminiLiveClient {
             return latest.packageName.trim();
         }
         return workingContext.toProgressJson().optString("currentApp", "").trim();
-    }
-
-    private boolean queueCoachAdvice(
-            HelperCoachRuntimePolicy.Observation observation,
-            HelperCoachRuntimePolicy.Advice advice,
-            String retryTarget,
-            long intentGeneration) {
-        if (!running || helperCoachBridge == null
-                || observation == null || advice == null
-                || !isCurrentUserIntent(intentGeneration)
-                || advice.expiresAtMs <= System.currentTimeMillis()) return false;
-        AgentTaskRecord active = agentTaskCoordinator.active();
-        if (active == null || active.cancelled || active.finished
-                || !observation.taskId.equals(active.taskId)
-                || active.intentGeneration != intentGeneration) return false;
-        if (HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP.equals(
-                advice.suggestedActionId)
-                && CoachDataRedactor.safeLabel(retryTarget).isEmpty()) return false;
-        if (!HelperCoachRuntimePolicy.ACTION_INSPECT_UI.equals(
-                    advice.suggestedActionId)
-                && !HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP.equals(
-                    advice.suggestedActionId)) return false;
-
-        Thread worker = new Thread(new Runnable() {
-            @Override public void run() {
-                runCoachAdvice(observation, advice, retryTarget, intentGeneration);
-            }
-        }, "crew-helper-pocket-coach");
-        worker.setDaemon(true);
-        worker.start();
-        return true;
-    }
-
-    private void runCoachAdvice(
-            HelperCoachRuntimePolicy.Observation observation,
-            HelperCoachRuntimePolicy.Advice advice,
-            String retryTarget,
-            long intentGeneration) {
-        if (!isCurrentCoachTask(observation.taskId, intentGeneration)
-                || advice.expiresAtMs <= System.currentTimeMillis()) {
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_CANCELLED,
-                    advice.expiresAtMs <= System.currentTimeMillis()
-                            ? "COACH_ADVICE_STALE" : "TASK_CANCELLED", null);
-            return;
-        }
-        JSONObject current;
-        try { current = phoneRuntimeExecutor.get("/semantic_screen"); }
-        catch (Exception ignored) {
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_FAILED,
-                    "COACH_REOBSERVE_FAILED", null);
-            return;
-        }
-        if (current == null || !current.optBoolean("success", false)) {
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_FAILED,
-                    "COACH_REOBSERVE_FAILED", null);
-            return;
-        }
-        String currentPackage = current.optString("package", "").trim();
-        String currentFingerprint = current.optString("fingerprint", "").trim();
-        if (!observation.appPackage.equals(currentPackage)
-                || !observation.uiFingerprint.equals(currentFingerprint)) {
-            AgentTaskRecord task = agentTaskCoordinator.active();
-            if (task != null && helperCoachBridge != null) {
-                observationVerificationController.recordSemanticObservation(current);
-                publishCoachReobservation(
-                        task, current, intentGeneration, "COACH_UI_CHANGED");
-            }
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_CANCELLED,
-                    "COACH_UI_CHANGED", null);
-            return;
-        }
-        observationVerificationController.recordSemanticObservation(current);
-        if (!isCurrentCoachTask(observation.taskId, intentGeneration)
-                || advice.expiresAtMs <= System.currentTimeMillis()) {
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_CANCELLED,
-                    advice.expiresAtMs <= System.currentTimeMillis()
-                            ? "COACH_ADVICE_STALE" : "TASK_CANCELLED", null);
-            return;
-        }
-
-        JSONObject call = new JSONObject();
-        JSONObject args = new JSONObject();
-        try {
-            String tool;
-            if (HelperCoachRuntimePolicy.ACTION_INSPECT_UI.equals(
-                    advice.suggestedActionId)) {
-                tool = "inspect_ui";
-            } else {
-                String target = CoachDataRedactor.safeLabel(retryTarget);
-                if (target.isEmpty()) {
-                    recordCoachActionResult(advice,
-                            HelperCoachActionResultPolicy.STATUS_FAILED,
-                            "COACH_ACTION_UNSAFE", null);
-                    return;
-                }
-                tool = SemanticPhoneAction.TOOL_NAME;
-                args.put("action", "TAP").put("target", target);
-            }
-            call.put("id", "coach_internal_" + UUID.randomUUID().toString())
-                    .put("name", tool)
-                    .put("args", args)
-                    .put("_crew_internal_directive", true)
-                    .put("_crew_coach_internal", true)
-                    .put("_coach_task_id", observation.taskId)
-                    .put("_coach_observation_event_id", observation.eventId)
-                    .put("_coach_action_id", advice.suggestedActionId)
-                    .put("_coach_expected_package", observation.appPackage)
-                    .put("_coach_expected_fingerprint", observation.uiFingerprint)
-                    .put("_coach_expires_at_ms", advice.expiresAtMs);
-        } catch (Exception ignored) {
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_FAILED,
-                    "COACH_ACTION_BUILD_FAILED", null);
-            return;
-        }
-        String internalId = call.optString("id", "");
-        internalCoachToolIds.add(internalId);
-        internalCoachAdviceByToolId.put(internalId, advice);
-        if (!toolCallDispatcher.enqueue(call, intentGeneration)) {
-            internalCoachToolIds.remove(internalId);
-            internalCoachAdviceByToolId.remove(internalId);
-            recordCoachActionResult(advice,
-                    HelperCoachActionResultPolicy.STATUS_FAILED,
-                    "COACH_QUEUE_FAILED", null);
-        }
-    }
-
-    private void cancelPendingCoachAdvice(String taskId, String errorCode) {
-        if (taskId == null || taskId.trim().isEmpty()) return;
-        for (java.util.Map.Entry<String, HelperCoachRuntimePolicy.Advice> entry
-                : internalCoachAdviceByToolId.entrySet()) {
-            HelperCoachRuntimePolicy.Advice advice = entry.getValue();
-            if (advice == null || !taskId.equals(advice.taskId)) continue;
-            if (internalCoachAdviceByToolId.remove(entry.getKey(), advice)) {
-                recordCoachActionResult(advice,
-                        HelperCoachActionResultPolicy.STATUS_CANCELLED,
-                        errorCode, null);
-            }
-        }
-    }
-
-    private void recordCoachActionResult(
-            HelperCoachRuntimePolicy.Advice advice,
-            String status,
-            String errorCode,
-            JSONObject result) {
-        if (helperCoachBridge == null || advice == null) return;
-        boolean success = result != null
-                && (result.optBoolean("success", false)
-                    || "STEP_OK".equals(result.optString("stepResult", "")));
-        String evidence = result == null ? ""
-                : result.optString("completionEvidence", "").trim();
-        if (!isCoachTrustedEvidence(evidence)) evidence = "";
-        String resultCode = result == null ? errorCode
-                : result.optString("verificationCode",
-                        result.optString("error", "RUNTIME_ACTION_FAILED"));
-        String safeStatus = status == null || status.trim().isEmpty()
-                ? HelperCoachActionResultPolicy.statusForRuntimeResult(success, resultCode)
-                : status;
-        String safeError = success ? "NONE"
-                : resultCode;
-        helperCoachBridge.recordCoachActionResult(
-                advice, safeStatus, safeError, success, evidence);
-    }
-
-    private boolean isCurrentCoachTask(String taskId, long intentGeneration) {
-        if (!running || !isCurrentUserIntent(intentGeneration)
-                || isFinishedIntentGeneration(intentGeneration)) return false;
-        AgentTaskRecord active = agentTaskCoordinator.active();
-        return active != null && !active.cancelled && !active.finished
-                && intentGeneration == active.intentGeneration
-                && taskId != null && taskId.equals(active.taskId);
-    }
-
-    private JSONObject preflightCoachSyntheticCall(
-            JSONObject call,
-            long intentGeneration) {
-        if (call == null || !call.optBoolean("_crew_coach_internal", false)) return null;
-        String taskId = call.optString("_coach_task_id", "");
-        String observationId = call.optString("_coach_observation_event_id", "");
-        String actionId = call.optString("_coach_action_id", "");
-        String expectedPackage = call.optString("_coach_expected_package", "");
-        String expectedFingerprint = call.optString("_coach_expected_fingerprint", "");
-        long expiresAt = call.optLong("_coach_expires_at_ms", 0L);
-        String id = call.optString("id", "");
-        if (!id.startsWith("coach_internal_")
-                || observationId.isEmpty()
-                || expiresAt <= System.currentTimeMillis()
-                || !isCurrentCoachTask(taskId, intentGeneration)
-                || !AppConfig.isHelperCoachEnabled(appContext)) {
-            return runtimeBlocked("COACH_ADVICE_STALE", "Pocket 建議已過期或任務已改變；操作已取消。");
-        }
-        if (HelperCoachRuntimePolicy.ACTION_INSPECT_UI.equals(actionId)) {
-            if (!"inspect_ui".equals(call.optString("name", ""))) {
-                return runtimeBlocked("COACH_ACTION_MISMATCH", "Pocket 建議與 Runtime 動作不一致。");
-            }
-        } else if (HelperCoachRuntimePolicy.ACTION_RETRY_PREVIOUS_SAFE_TAP.equals(actionId)) {
-            JSONObject args = call.optJSONObject("args");
-            String target = args == null ? "" : args.optString("target", "");
-            if (!SemanticPhoneAction.TOOL_NAME.equals(call.optString("name", ""))
-                    || args == null || !"TAP".equalsIgnoreCase(args.optString("action", ""))
-                    || CoachDataRedactor.safeLabel(target).isEmpty()
-                    || ActionSafetyPolicy.blocks(target)
-                    || UserActionScope.looksLikeSendTarget(target)
-                    || PendingActionPolicy.looksLikeHighRiskCommit(target)
-                    || MediaGoalUiPolicy.shouldRejectNumericTarget(
-                            target, ElementReferenceRuntime.isActive())) {
-                return runtimeBlocked("COACH_ACTION_UNSAFE", "Pocket 建議未通過 Runtime 安全檢查。");
-            }
-        } else {
-            return runtimeBlocked("COACH_ACTION_UNKNOWN", "Pocket 建議的動作不在 Runtime allowlist。");
-        }
-
-        try {
-            JSONObject screen = phoneRuntimeExecutor.get("/semantic_screen");
-            if (screen == null || !screen.optBoolean("success", false)
-                    || !expectedPackage.equals(screen.optString("package", "").trim())
-                    || !expectedFingerprint.equals(screen.optString("fingerprint", "").trim())) {
-                return runtimeBlocked("COACH_UI_CHANGED", "畫面已改變，Pocket 建議已取消並要求重新觀察。");
-            }
-            observationVerificationController.recordSemanticObservation(screen);
-        } catch (Exception error) {
-            return runtimeBlocked("COACH_REOBSERVE_FAILED", "無法重新確認畫面，Pocket 建議已取消。");
-        }
-        return null;
-    }
-
-    private void publishCoachReobservation(
-            AgentTaskRecord task,
-            JSONObject screen,
-            long generation,
-            String errorCode) {
-        if (helperCoachBridge == null || task == null || screen == null) return;
-        JSONArray actions = new JSONArray().put(
-                HelperCoachRuntimePolicy.ACTION_INSPECT_UI);
-        ActionObservation observation = observationVerificationController.latestObservation();
-        String goalIntent = workingContext.toProgressJson()
-                .optString("goalIntent", GoalIntentKey.derive(task.recipeGoal));
-        helperCoachBridge.recordTaskObservation(
-                task.taskId,
-                generation,
-                screen.optString("package", ""),
-                task.recipeGoal,
-                goalIntent,
-                task.steps,
-                coachUiSummary(screen, observation),
-                actions,
-                "runtime/reobserve",
-                "failed",
-                errorCode,
-                new JSONArray(),
-                screen.optString("fingerprint", ""),
-                coachExpectedPostcondition(goalIntent),
-                false,
-                "");
     }
 
     private boolean shouldSuspendAgentForUser(JSONObject result) {
@@ -9087,16 +8742,6 @@ final class NativeGeminiLiveClient {
         shadowAgentRuntime.onToolResult(
                 id, name, shadowSuccess, shadowCode, shadowFingerprint);
         recordCoachResponseObservation(name, result);
-        HelperCoachRuntimePolicy.Advice coachAdvice = id == null ? null
-                : internalCoachAdviceByToolId.remove(id);
-        if (coachAdvice != null) {
-            recordCoachActionResult(coachAdvice, null, null, result);
-        }
-        if (id != null && internalCoachToolIds.remove(id)) {
-            // Pocket suggestions use the same Runtime executor and task ledger,
-            // but they do not correspond to a Gemini functionCall ID.
-            return;
-        }
         if (deckRuntimeController.hasActiveDeck()
                 && name.contains("deck")) {
             result.put("modeInstructions", LivePrompt.DECK);
@@ -9160,47 +8805,6 @@ final class NativeGeminiLiveClient {
         final JSONObject modelResult =
                 ModelToolResponseAdapter.forModel(
                         name, result, progressContext);
-        // Every dual-engine intent has an explicit completion contract, but
-        // only the foreground Live + Runtime may perform and verify actions.
-        // Think is asynchronous, has no phone tools, and cannot override this.
-        AgentTaskRecord supervisorTask = agentTaskCoordinator.activeRunning();
-        if (liveModel.usesBackgroundPlanner()
-                && supervisorTask != null
-                && supervisorTask.intentGeneration == userIntentGeneration
-                && !goalIntent.isEmpty()) {
-            backgroundThinkingPlanner.onToolOutcome(
-                    userIntentGeneration, goalIntent, name, result);
-            JSONObject contract = new JSONObject()
-                    .put("source", "runtime_verified_goal")
-                    .put("completionRequirement",
-                            DualEngineSupervisorPolicy.completionRequirement(goalIntent))
-                    .put("actionAuthority", "Live executor via Runtime only")
-                    .put("planAuthority", "Think advice is optional, never executable");
-            if (ContextPayloadBudget.utf8Bytes(modelResult.toString())
-                    + ContextPayloadBudget.utf8Bytes(contract.toString()) + 26
-                    <= ContextPayloadBudget.toolBudget(name)) {
-                modelResult.put("supervisor", contract);
-            }
-        }
-        // Optional and only once per current intent. Never sacrifice current
-        // screen evidence or exceed the existing model-facing byte budget.
-        // Runtime goal.next/requiredTool and action verification always win.
-        if ("phone_action".equals(name) || "inspect_ui".equals(name)) {
-            JSONObject plan = backgroundThinkingPlanner.peekIfReady(
-                    userIntentGeneration, goalIntent);
-            JSONObject goalJson = modelResult.optJSONObject("goal");
-            if (plan != null && goalJson != null
-                    && !"FINISH".equals(goalJson.optString("next"))
-                    && !"DONE".equals(goalJson.optString("state"))) {
-                int projected = ContextPayloadBudget.utf8Bytes(
-                        modelResult.toString())
-                        + ContextPayloadBudget.utf8Bytes(plan.toString()) + 24;
-                if (projected <= ContextPayloadBudget.toolBudget(name)) {
-                    modelResult.put("thinkingAdvice", plan);
-                    backgroundThinkingPlanner.markDelivered(userIntentGeneration);
-                }
-            }
-        }
         // Error-only nudge; ordinary successful calls incur zero extra model
         // requests or additional diagnostic payload.
         if (!shadowSuccess
