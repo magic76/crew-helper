@@ -1,20 +1,28 @@
 package com.crewpocket.helper;
 
 /**
- * Allowlisted Gemini Live session modes. A selected model is captured at
- * WebSocket setup, never dynamically injected into an ongoing session.
- *
- * This policy is Android-free so its compatibility contract can be tested
- * with the existing Java runtime replay suite.
+ * The single supported Gemini Live session configuration. Historic preference
+ * IDs remain recognized so existing installs migrate safely to Gemini 4 Fast.
  */
 final class LiveModelSelection {
     static final String STANDARD = "standard";
+    /** @deprecated Retained only to migrate old persisted preferences. */
+    @Deprecated
     static final String EXTENDED_LOW = "extended_low";
+    /** @deprecated Retained only to migrate old persisted preferences. */
+    @Deprecated
     static final String EXTENDED_MEDIUM = "extended_medium";
+    /** @deprecated Retained only to migrate old persisted preferences. */
+    @Deprecated
+    static final String EXTENDED_HIGH = "extended_high";
+    /** @deprecated Retained only to migrate old persisted preferences. */
+    @Deprecated
+    static final String LEGACY_38 = "legacy_38";
+    /** @deprecated Retained only to migrate old persisted preferences. */
+    @Deprecated
     static final String DUAL_ENGINE = "dual_engine";
 
-    static final String STANDARD_MODEL = "gemini-3.8-live";
-    static final String EXTENDED_MODEL = "gemini-3.8-live-extended-thinking";
+    static final String STANDARD_MODEL = "gemini-4-live";
 
     static final class Config {
         final String id;
@@ -37,22 +45,13 @@ final class LiveModelSelection {
 
     private LiveModelSelection() {}
 
-    /** Fail closed to standard Live for old, missing or invalid preferences. */
+    /**
+     * Migrate every old, missing, or invalid preference to the one supported
+     * endpoint and fast interaction mode.
+     */
     static Config resolve(String savedId) {
-        if (DUAL_ENGINE.equals(savedId)) {
-            return new Config(DUAL_ENGINE, STANDARD_MODEL, "",
-                    "Standard + 3.8 Extended Thinking (experimental)");
-        }
-        if (EXTENDED_LOW.equals(savedId)) {
-            return new Config(EXTENDED_LOW, EXTENDED_MODEL, "LOW",
-                    "3.8 Extended Thinking · Low");
-        }
-        if (EXTENDED_MEDIUM.equals(savedId)) {
-            return new Config(EXTENDED_MEDIUM, EXTENDED_MODEL, "MEDIUM",
-                    "3.8 Extended Thinking · Medium");
-        }
         return new Config(STANDARD, STANDARD_MODEL, "",
-                "3.8 Live · Standard");
+                "Gemini 4 Live · Fast");
     }
 
     static synchronized void noteSetupRequested(Config config) {

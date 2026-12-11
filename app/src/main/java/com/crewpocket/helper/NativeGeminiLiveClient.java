@@ -1634,7 +1634,9 @@ final class NativeGeminiLiveClient {
                     "", "", "TURN_COMPLETE");
         }
         boolean interactionComplete = LiveInteractionCompletionPolicy.isComplete(
+                liveModel.usesThinking(),
                 frame.interactionStatus,
+                frame.turnComplete,
                 hasFreshInput(frame),
                 frame.hasToolCalls(),
                 toolCallDispatcher.inFlightCountForTest());
@@ -2691,8 +2693,9 @@ final class NativeGeminiLiveClient {
         setup.put("model", "models/" + model.model);
         JSONObject generation = new JSONObject();
         generation.put("responseModalities", new JSONArray().put("AUDIO"));
-        // Standard 3.8 Live does not support thinkingConfig. Never send it
-        // outside the explicit Extended Thinking variants.
+        // Gemini 4 Live uses one endpoint for fast and thinking modes. Fast
+        // mode omits thinkingConfig; deeper modes set thinkingLevel and require
+        // every declared function to be asynchronous.
         if (model.usesThinking()) {
             generation.put("thinkingConfig", new JSONObject()
                     .put("thinkingLevel", model.thinkingLevel));
@@ -2745,6 +2748,14 @@ final class NativeGeminiLiveClient {
                         deckRuntimeController.isCreateStartup(),
                         deckRuntimeController.isPresentStartup(),
                         deckRuntimeController.hasWorkspaceStartup());
+        if (model.usesThinking()) {
+            for (int i = 0; i < modelTools.length(); i++) {
+                JSONObject declaration = modelTools.optJSONObject(i);
+                if (declaration != null) {
+                    declaration.put("behavior", "NON_BLOCKING");
+                }
+            }
+        }
         CrewDebugTrace.count("TOOL_CATALOG", userIntentGeneration,
                 "NONE", modelTools.length());
         boolean phoneToolDeclared = false;

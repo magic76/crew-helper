@@ -21,9 +21,16 @@ final class CrewDebugBundle {
             throw new IllegalStateException("Could not create export directory");
         }
         String version = safeBuild(appVersion);
+        LiveModelSelection.Config requested =
+                LiveModelSelection.lastRequestedSetup();
+        String requestedModel = requested == null ? "unknown" : requested.model;
+        String requestedThinking = requested == null
+                ? "" : requested.thinkingLevel;
         String session = "{\"schema\":1,\"sessionId\":\""
                 + json(trace.sessionId) + "\",\"appVersion\":\""
-                + version + "\",\"model\":\"gemini-3.8-live-extended-thinking\""
+                + version + "\",\"model\":\""
+                + json(requestedModel) + "\",\"thinkingLevel\":\""
+                + json(requestedThinking) + "\""
                 + ",\"startedAtEpochMs\":" + trace.startedAt
                 + ",\"latestGeneration\":" + trace.generation
                 + ",\"latestGoal\":\"" + trace.goal + "\""

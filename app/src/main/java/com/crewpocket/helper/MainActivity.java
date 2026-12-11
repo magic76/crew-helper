@@ -1626,41 +1626,13 @@ public class MainActivity extends Activity
     }
 
     private void showLiveModelDialog() {
-        final String[] ids = {
-                LiveModelSelection.STANDARD,
-                LiveModelSelection.EXTENDED_LOW,
-                LiveModelSelection.EXTENDED_MEDIUM,
-                LiveModelSelection.DUAL_ENGINE
-        };
-        final String[] options = {
-                I18n.get(this, "標準 3.8 Live（建議）",
-                        "Standard 3.8 Live (recommended)"),
-                I18n.get(this, "3.8 Extended Thinking · Low",
-                        "3.8 Extended Thinking · Low"),
-                I18n.get(this, "3.8 Extended Thinking · Medium",
-                        "3.8 Extended Thinking · Medium"),
-                I18n.get(this, "雙引擎 · Standard＋3.8 Extended（實驗）",
-                        "Dual Engine · Standard + 3.8 Extended (experimental)")
-        };
-        String saved = AppConfig.getLiveModelId(this);
-        int selected = 0;
-        for (int i = 0; i < ids.length; i++) {
-            if (ids[i].equals(saved)) selected = i;
-        }
         new android.app.AlertDialog.Builder(this)
                 .setTitle(I18n.get(this, "Gemini Live 模型",
                         "Gemini Live Model"))
-                .setSingleChoiceItems(options, selected, (dialog, which) -> {
-                    AppConfig.setLiveModelId(MainActivity.this, ids[which]);
-                    dialog.dismiss();
-                    renderSettingsPage();
-                    Toast.makeText(MainActivity.this,
-                            I18n.get(MainActivity.this,
-                                    "已儲存，下一次建立 Live 通話時生效。進行中的通話不會切換。",
-                                    "Saved. Applies to the next Live session; current calls are unchanged."),
-                            Toast.LENGTH_LONG).show();
-                })
-                .setNegativeButton(I18n.get(this, "取消", "Cancel"), null)
+                .setMessage(I18n.get(this,
+                        "目前僅使用 Gemini 4 Live 快速模式。舊的模型偏好已自動轉換；設定會在下一次建立 Live 通話時生效。",
+                        "Gemini 4 Live Fast is the only supported mode. Older model preferences are migrated automatically. This applies to the next Live session."))
+                .setPositiveButton(I18n.get(this, "確定", "OK"), null)
                 .show();
     }
 

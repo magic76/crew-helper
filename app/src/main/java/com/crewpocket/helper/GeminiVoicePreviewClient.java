@@ -23,7 +23,6 @@ import okio.ByteString;
 /** A short Gemini Live session used only to audition the exact selected voice. */
 final class GeminiVoicePreviewClient {
     private static final String TAG = "CrewVoicePreview";
-    private static final String MODEL = "models/gemini-3.8-live";
     private static final String URL = "wss://generativelanguage.googleapis.com/ws/"
             + "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=";
     private static final Object LOCK = new Object();
@@ -41,6 +40,8 @@ final class GeminiVoicePreviewClient {
             Toast.makeText(app, I18n.get(app, "請先設定 Gemini API Key", "Set a Gemini API Key first"), Toast.LENGTH_SHORT).show();
             return;
         }
+        final String model = "models/" + LiveModelSelection.resolve(
+                AppConfig.getLiveModelId(app)).model;
         final long id;
         synchronized (LOCK) { stopLocked(); id = ++sessionId; }
         final String voice = canonical(voiceName);
@@ -52,7 +53,7 @@ final class GeminiVoicePreviewClient {
                 if (!active(id)) { webSocket.close(1000, "superseded"); return; }
                 try {
                     JSONObject setup = new JSONObject();
-                    setup.put("model", MODEL);
+                    setup.put("model", model);
                     JSONObject generation = new JSONObject();
                     generation.put("responseModalities", new JSONArray().put("AUDIO"));
                     generation.put("speechConfig", new JSONObject().put("voiceConfig", new JSONObject()
