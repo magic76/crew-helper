@@ -57,7 +57,6 @@ final class NativeGeminiLiveClient {
     private final AppCapabilityRegistry appCapabilityRegistry;
     private final AppCapabilityExecutor appCapabilityExecutor;
     private final AppAutonomyStore appAutonomyStore;
-    private final TaskRecipeStore taskRecipeStore;
     private final RefinedMemoryStore refinedMemoryStore;
     private final RefinedMemoryRefinery refinedMemoryRefinery;
     private final RefinedMemoryUseTrace refinedMemoryUseTrace =
@@ -66,8 +65,6 @@ final class NativeGeminiLiveClient {
             new ConversationLoopRecipe();
     private final DelegatedSendLease delegatedSendLease =
             new DelegatedSendLease();
-    private volatile long taskRecipeCandidateGeneration = -1L;
-    private volatile String taskRecipeCandidateId = "";
     private final PhoneRuntimeExecutor phoneRuntimeExecutor;
     private final HelperCoachBridge helperCoachBridge;
     private final RuntimeToolExecutor runtimeToolExecutor;
@@ -272,7 +269,6 @@ final class NativeGeminiLiveClient {
                 this.appContext,
                 this.appCapabilityStore);
         this.appAutonomyStore = new AppAutonomyStore(this.appContext);
-        this.taskRecipeStore = new TaskRecipeStore(this.appContext);
         this.refinedMemoryStore =
                 new RefinedMemoryStore(this.appContext);
         this.refinedMemoryRefinery =
@@ -1055,8 +1051,6 @@ final class NativeGeminiLiveClient {
                 userIntentGeneration, userText,
                 workingContext.toProgressJson().optString("goalIntent", ""));
 
-        taskRecipeCandidateGeneration = -1L;
-        taskRecipeCandidateId = "";
 
         shadowAgentRuntime.onUserIntent(
                 userIntentGeneration, conversationGoalId, shadowTaskId, startNewCapsule);
@@ -2129,23 +2123,6 @@ final class NativeGeminiLiveClient {
     private void recordFinalizedSendAuthorization(String text) {
         liveTurnCoordinator.onFinalizedUserTurn(userIntentGeneration, text);
 
-        taskRecipeCandidateGeneration = -1L;
-        taskRecipeCandidateId = "";
-        if (userActionScope.canSend()
-                || userActionScope.blocksNamedRecipientMessagingAction()) {
-            return;
-        }
-
-        JSONObject progress = workingContext.toProgressJson();
-        String currentPackage = progress.optString("currentApp", "");
-        TaskRecipeStore.Match match =
-                taskRecipeStore.findMatching(text, currentPackage);
-        if (match != null && !match.id.isEmpty()) {
-            taskRecipeCandidateGeneration = userIntentGeneration;
-            taskRecipeCandidateId = match.id;
-            Log.i(TAG, "TaskRecipe candidate generation="
-                    + userIntentGeneration + " steps=" + match.stepCount);
-        }
     }
 
     /**
@@ -3154,23 +3131,6 @@ final class NativeGeminiLiveClient {
             return;
         }
 
-        // A matching learned recipe may replace the model's first semantic
-        // phone mutation with one deterministic Runtime run. The user turn
-        // itself selected the recipe; the model never grants extra authority.
-        if (tryExecuteTaskRecipeFastPath(
-                id,
-                requestedName,
-                requestedArgs,
-                callIntentGeneration)) {
-            MediaFlowDiagnostic.toolGate(
-                    "TASK_RECIPE_FAST_PATH",
-                    requestedName,
-                    requestedArgs.optString("action", ""),
-                    workingContext.toProgressJson()
-                            .optString("goalIntent", ""));
-            return;
-        }
-
         // Manual element overlay is a human assist, not a model recovery
         // strategy. The finalized user turn must have explicitly requested it.
         if (isElementReferenceOpenToolRequest(
@@ -3752,7 +3712,6 @@ final class NativeGeminiLiveClient {
                 task.lastSuccessfulMutationAtMs = System.currentTimeMillis();
             }
             task.prematureModelReplies = 0;
-            task.captureRecipeStep(name, args, result, recipeBeforeContext);
             task.captureRefinedMemoryStep(
                     name,
                     args,
@@ -4238,147 +4197,6 @@ final class NativeGeminiLiveClient {
                 coachExpectedPostcondition(goalIntent),
                 false,
                 "");
-    }
-
-    private boolean tryExecuteTaskRecipeFastPath(
-            String id,
-            String requestedName,
-            JSONObject requestedArgs,
-            long callIntentGeneration) {
-        if (conversationLoopRecipe.isActive()
-                || !SemanticPhoneAction.TOOL_NAME.equals(requestedName)
-                || callIntentGeneration != taskRecipeCandidateGeneration
-                || taskRecipeCandidateId == null
-                || taskRecipeCandidateId.isEmpty()
-                || userActionScope.canSend()
-                || userActionScope.blocksNamedRecipientMessagingAction()) {
-            return false;
-        }
-
-        final String recipeId = taskRecipeCandidateId;
-        taskRecipeCandidateGeneration = -1L;
-        taskRecipeCandidateId = "";
-
-        final JSONObject recipe = taskRecipeStore.getRecipe(recipeId);
-        if (recipe == null) return false;
-
-        final AgentTaskRecord task = beginAgentStep(
-                "task_recipe",
-                new JSONObject());
-        if (task == null || task.cancelled || task.finished) {
-            return false;
-        }
-
-        final long generation = callIntentGeneration;
-        JSONObject result;
-        try {
-            reportStage("⚡ Crew 熟悉流程：Runtime 連續執行");
-            result = TaskRecipeRuntime.run(
-                    recipe,
-                    new TaskRecipeRuntime.Host() {
-                        @Override public boolean isCurrentIntent() {
-                            return isCurrentUserIntent(generation)
-                                    && !task.cancelled
-                                    && !task.finished;
-                        }
-
-                        @Override public JSONObject observeCurrentScreen()
-                                throws Exception {
-                            JSONObject screen =
-                                    observationVerificationController
-                                            .readSemanticScreenQuietly();
-                            if (screen != null
-                                    && screen.optBoolean("success", false)) {
-                                workingContext.observe(
-                                        screen.optString("package", ""),
-                                        screen.optString("fingerprint", ""),
-                                        screen.optString("stableScreenKey", ""));
-                            }
-                            return screen == null
-                                    ? new JSONObject()
-                                    : screen;
-                        }
-
-                        @Override public JSONObject executeStep(
-                                String tool,
-                                JSONObject args) throws Exception {
-                            if ("launch_app".equals(tool)) return launchApp(args);
-                            if ("tap_screen".equals(tool)) return tap(args);
-                            if ("search_current_app".equals(tool)) {
-                                return searchCurrentApp(args);
-                            }
-                            if ("commit_search".equals(tool)) {
-                                return commitSearch();
-                            }
-                            if ("swipe_screen".equals(tool)) return swipe(args);
-                            if ("press_key".equals(tool)) return pressKey(args);
-                            return new JSONObject()
-                                    .put("success", false)
-                                    .put("error", "TASK_RECIPE_UNSUPPORTED_STEP");
-                        }
-                    });
-        } catch (Exception error) {
-            result = new JSONObject();
-            try {
-                result.put("success", false)
-                        .put("fastPath", true)
-                        .put("fastPathState", "FALLBACK")
-                        .put("error", "TASK_RECIPE_RUNTIME_ERROR")
-                        .put("message",
-                                "熟悉流程執行失敗；改回一般方式繼續。");
-            } catch (Exception ignored) {}
-        }
-
-        boolean recipeExecutionSuccess =
-                result.optBoolean("success", false);
-        boolean goalTerminalVerified =
-                recipeExecutionSuccess
-                        && result.optBoolean(
-                                "goalTerminalVerified", false);
-        taskRecipeStore.recordRunOutcome(
-                recipeId,
-                recipeExecutionSuccess,
-                goalTerminalVerified);
-        refinedMemoryRefinery.observeRecipeOutcome(
-                recipe,
-                result,
-                recipeExecutionSuccess,
-                task.taskId);
-        try {
-            if (recipeExecutionSuccess
-                    && !goalTerminalVerified) {
-                task.requiresPostActionInspection = true;
-                task.postActionInspectionPrompted = false;
-                result.put("taskState", "EVIDENCE_AVAILABLE")
-                        .put(
-                                "completionEvidence",
-                                "TASK_RECIPE_EXECUTED")
-                        .put("nextRequirement", "INSPECT_UI");
-            } else if (!recipeExecutionSuccess
-                    && !result.has("taskState")) {
-                result.put("taskState", "IN_PROGRESS");
-            }
-            task.lastToolName = "task_recipe";
-            task.lastTaskState = result.optString("taskState", "").trim();
-            task.lastCompletionEvidence =
-                    result.optString("completionEvidence", "").trim();
-            task.prematureModelReplies = 0;
-            task.addStep("task_recipe", result);
-            sendToolResponse(id, requestedName, result);
-            task.awaitingModel = true;
-            agentResponseCoordinator.scheduleWatchdog(task);
-            PerformanceMetrics.markAgentToolResultSent(
-                    task.taskId, task.intentGeneration, "task_recipe");
-            reportStage(
-                    goalTerminalVerified
-                            ? "⚡ 熟悉流程完成，最終狀態已驗證"
-                            : (recipeExecutionSuccess
-                                    ? "熟悉流程已執行，正在確認最終狀態"
-                                    : "熟悉流程不符合目前畫面，已交回 Gemini"));
-        } catch (Exception error) {
-            reportStage("Task Recipe 結果回灌失敗：" + error.getMessage());
-        }
-        return true;
     }
 
     private boolean shouldSuspendAgentForUser(JSONObject result) {
@@ -6034,13 +5852,6 @@ final class NativeGeminiLiveClient {
                                         task.lastCompletionEvidence,
                                         task.refinedMemoryTerminalVerified,
                                         task.refinedMemoryMediaPlaybackActive);
-        boolean shouldLearnRecipe =
-                AgentTaskEndReason.COMPLETED.equals(reason)
-                        && task != null
-                        && task.blockedReason == null
-                        && strongTerminalLearningEvidence
-                        && task.canSaveRecipe();
-
         agentResponseCoordinator.clear();
         if (!agentTaskCoordinator.finish(task, reason, finalReply)) {
             return;
@@ -6134,18 +5945,6 @@ final class NativeGeminiLiveClient {
                         + learned.scope
                         + " state=" + learned.state
                         + " success=" + learned.successCount);
-            }
-        }
-
-        if (shouldLearnRecipe) {
-            JSONObject saved = taskRecipeStore.rememberSuccessful(
-                    task.recipeGoal,
-                    task.recipeStartPackage,
-                    task.recipeStepsJson());
-            if (saved.optBoolean("success", false)) {
-                Log.i(TAG, "TaskRecipe learned steps="
-                        + saved.optInt("stepCount", 0)
-                        + " total=" + saved.optInt("recipeCount", 0));
             }
         }
 
