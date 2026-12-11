@@ -8790,8 +8790,20 @@ final class NativeGeminiLiveClient {
 
         JSONObject appPlaybook =
                 result == null ? null : result.optJSONObject("appPlaybook");
-        if (appPlaybook != null && appPlaybook.length() > 0) {
-            modelResult.put("appPlaybook", appPlaybook);
+        JSONObject projectedContext = modelResult.optJSONObject("context");
+        JSONArray injectedRefinedMemory = projectedContext == null
+                ? null : projectedContext.optJSONArray("refinedMemory");
+        JSONObject appSkill = new JSONObject();
+        // Explicit non-compact tool results retain their native contract.
+        // Compact phone results have one bounded, optional skill projection.
+        if (modelResult != result) {
+            appSkill = projectAppSkill(
+                    appPlaybook, injectedRefinedMemory,
+                    result == null ? null : result.optJSONObject("appCapabilities"));
+            if (projectedContext != null) projectedContext.remove("refinedMemory");
+            if (appSkill.length() > 0) modelResult.put("appSkill", appSkill);
+            appPlaybook = appSkill.optJSONObject("guidance");
+            injectedRefinedMemory = appSkill.optJSONArray("verifiedExperience");
         }
 
         JSONArray responses =
@@ -8807,13 +8819,6 @@ final class NativeGeminiLiveClient {
                 ContextPayloadBudget.utf8Bytes(modelResult.toString());
         int progressBytes =
                 ContextPayloadBudget.utf8Bytes(progressContext.toString());
-        JSONObject projectedContext =
-                modelResult.optJSONObject("context");
-        JSONArray injectedRefinedMemory =
-                projectedContext == null
-                        ? null
-                        : projectedContext.optJSONArray(
-                                "refinedMemory");
         int refinedMemoryBytes =
                 ContextPayloadBudget.utf8Bytes(
                         injectedRefinedMemory == null
@@ -8844,6 +8849,12 @@ final class NativeGeminiLiveClient {
                 "tool:" + name,
                 coreModelBytes,
                 ContextPayloadBudget.toolBudget(name));
+        if (appSkill.length() > 0) {
+            contextPayloadAudit.logBudget(
+                    "app_skill",
+                    ContextPayloadBudget.utf8Bytes(appSkill.toString()),
+                    ContextPayloadBudget.APP_SKILL_BYTES);
+        }
         if (playbookBytes > 0) {
             contextPayloadAudit.logBudget(
                     "app_playbook",
@@ -8922,6 +8933,55 @@ final class NativeGeminiLiveClient {
                 currentTaskInjectionCount,
                 screenItemsBefore,
                 screenItemsAfter);
+    }
+
+    /**
+     * Combine existing app-local hints without changing their storage or
+     * granting authority. Never evict current-screen evidence to fit skills.
+     */
+    private static JSONObject projectAppSkill(
+            JSONObject playbook, JSONArray experience, JSONObject capabilities)
+            throws Exception {
+        JSONObject skill = new JSONObject();
+        if (playbook != null && playbook.length() > 0) {
+            // Trim a copy only; never change persisted or Runtime evidence.
+            JSONObject guidance = new JSONObject(playbook.toString());
+            skill.put("guidance", guidance);
+            JSONArray learned = guidance.optJSONArray("learnedGuidance");
+            while (ContextPayloadBudget.utf8Bytes(skill.toString())
+                    > ContextPayloadBudget.APP_SKILL_BYTES
+                    && learned != null && learned.length() > 0) {
+                learned.remove(learned.length() - 1);
+            }
+            if (ContextPayloadBudget.utf8Bytes(skill.toString())
+                    > ContextPayloadBudget.APP_SKILL_BYTES) {
+                skill.remove("guidance");
+            }
+        }
+        if (experience != null && experience.length() > 0) {
+            // Preserve selection order so delivery accounting can retain
+            // the exact prefix of verified memory IDs actually sent.
+            JSONArray delivered = new JSONArray();
+            skill.put("verifiedExperience", delivered);
+            for (int i = 0; i < experience.length(); i++) {
+                delivered.put(experience.optString(i, ""));
+                if (ContextPayloadBudget.utf8Bytes(skill.toString())
+                        > ContextPayloadBudget.APP_SKILL_BYTES) {
+                    delivered.remove(delivered.length() - 1);
+                    break;
+                }
+            }
+            if (delivered.length() == 0) skill.remove("verifiedExperience");
+        }
+        if (capabilities != null && capabilities.length() > 0) {
+            skill.put("capabilities", capabilities);
+            if (ContextPayloadBudget.utf8Bytes(skill.toString())
+                    > ContextPayloadBudget.APP_SKILL_BYTES) {
+                // The explicit list_app_capabilities tool remains available.
+                skill.remove("capabilities");
+            }
+        }
+        return skill;
     }
 
     private static int sourceScreenItemCount(JSONObject result) {

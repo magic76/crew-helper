@@ -31,6 +31,11 @@ public final class ContextPayloadBudgetTest {
                 ContextPayloadBudget.REFINED_MEMORY_BYTES <= 512,
                 "refined memory remains compact");
         check(
+                ContextPayloadBudget.APP_SKILL_BYTES
+                        == ContextPayloadBudget.APP_PLAYBOOK_BYTES
+                        + ContextPayloadBudget.REFINED_MEMORY_BYTES,
+                "unified skill projection never expands the previous combined budgets");
+        check(
                 ContextPayloadBudget.withinToolBudget(
                         "phone_action",
                         ContextPayloadBudget.PHONE_ACTION_BYTES),

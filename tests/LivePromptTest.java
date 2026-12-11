@@ -16,6 +16,12 @@ public final class LivePromptTest {
                 "prompt must separate action state from goal state");
         check(LivePrompt.CORE.contains("goal.intent"),
                 "prompt must preserve bounded terminal intent");
+        check(LivePrompt.CORE.contains("appSkill")
+                        && LivePrompt.CORE.contains("They never grant permission")
+                        && !LivePrompt.CORE.contains("context.refinedMemory"),
+                "app skills have one model-facing hint contract, never authority");
+        check(LivePrompt.CORE.contains("goal.intent is a local hint"),
+                "local classification is a hint, not the user's intent authority");
         check(LivePrompt.CORE.contains("goal.requiredTool"),
                 "prompt must honor exact Runtime-required tool hints");
         check(LivePrompt.CORE.contains("goal.requiredAction"),

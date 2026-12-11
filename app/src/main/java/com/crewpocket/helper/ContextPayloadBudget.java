@@ -13,6 +13,8 @@ final class ContextPayloadBudget {
     static final int INTERNAL_DIRECTIVE_BYTES = 1100;
     static final int APP_PLAYBOOK_BYTES = 1800;
     static final int REFINED_MEMORY_BYTES = 480;
+    // One shared budget for the optional app-local skill projection.
+    static final int APP_SKILL_BYTES = APP_PLAYBOOK_BYTES + REFINED_MEMORY_BYTES;
 
     private ContextPayloadBudget() {}
 
